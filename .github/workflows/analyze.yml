@@ -1,0 +1,78 @@
+name: Analyze PR
+
+on:
+  workflow_run:
+    workflows:
+      - 'Build'
+    types:
+      - completed
+
+permissions:
+  pull-requests: read
+  contents: read
+  checks: write
+  id-token: write
+
+env:
+  BUILD_JAVA_VERSION: '25'
+
+jobs:
+  analyze:
+    name: Analyze Code
+    # Only run on forks, in-repo PRs are analyzed directly
+    if: github.event.workflow_run.head_repository.owner.login != 'dnsjava'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK
+        uses: actions/setup-java@v6.3.0
+        with:
+          java-version: ${{ env.BUILD_JAVA_VERSION }}
+          distribution: temurin
+
+      - name: Checkout PR Source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.event.workflow_run.head_repository.full_name }}
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+          path: pr
+          allow-unsafe-pr-checkout: true
+          # for Sonar
+          fetch-depth: 0
+          sparse-checkout: |
+            src
+
+      - name: Get classes
+        uses: actions/download-artifact@v4
+        with:
+          name: classes
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pr
+
+      - name: Checkout Maven/Sonar config
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          path: master-config
+          sparse-checkout: |
+            pom.xml
+            sonar-project.properties
+
+      - name: Copy files
+        run: |
+          set -exo pipefail
+          cp -f master-config/pom.xml pr/
+          cp -f master-config/sonar-project.properties pr/
+
+      - name: Run SonarQube
+        working-directory: pr
+        env:
+          WF_REVISION: ${{ github.event.workflow_run.head_sha }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          mvn -B \
+          -Dsonar.scm.revision="${WF_REVISION}" \
+          validate
